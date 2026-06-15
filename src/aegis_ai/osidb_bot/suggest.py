@@ -211,6 +211,12 @@ async def suggest_impact(agent: Agent, flaw_data: FlawData, ts: datetime) -> set
     # record aegis_meta for RH CVSS (in the format used by OSIM)
     update_field(flaw_data, ts, "_cvss3_vector", output, value=output.cvss3_vector)
 
+    # persist kernel classifier flags for provenance and label creation
+    if output._flags:
+        aegis_meta = flaw_data.setdefault("aegis_meta", {})
+        aegis_meta["kernel_flags"] = output._flags
+        changed.add("kernel_flags")
+
     return changed
 
 

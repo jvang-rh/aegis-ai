@@ -252,6 +252,24 @@ class FlawUpdater:
                     form_data=rh_cvss,
                 )
 
+            if "kernel_flags" in self.updated_fields:
+                labels = self.flaw_data.get("aegis_meta", {}).get("kernel_flags", [])
+                for label_name in labels:
+                    try:
+                        cast(Any, self.osidb.flaws).labels.create(
+                            flaw_id=flaw_uuid,
+                            form_data={
+                                "label": label_name,
+                                "type_": "alias",
+                                "state": "NEW",
+                            },
+                        )
+                    except Exception as label_err:
+                        self._warn(
+                            f"failed to create label '{label_name}' "
+                            f"({label_err.__class__.__name__})"
+                        )
+
         except Exception as e:
             msg_suffix = f"({e.__class__.__name__})"
             if flaw_saved:
