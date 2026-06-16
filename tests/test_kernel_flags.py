@@ -214,7 +214,7 @@ class TestFlawUpdaterLabelCreation:
             flaw_id="00000000-0000-0000-0000-000000000099",
             form_data={
                 "label": "kpanic",
-                "type_": "alias",
+                "type": "alias",
                 "state": "NEW",
             },
         )

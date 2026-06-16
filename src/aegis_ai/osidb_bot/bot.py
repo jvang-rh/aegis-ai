@@ -260,7 +260,7 @@ class FlawUpdater:
                             flaw_id=flaw_uuid,
                             form_data={
                                 "label": label_name,
-                                "type_": "alias",
+                                "type": "alias",
                                 "state": "NEW",
                             },
                         )
