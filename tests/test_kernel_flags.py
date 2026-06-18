@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from aegis_ai.features.cve import _FLAG_TO_LABEL
+from aegis_ai.features.cve import SuggestImpact, _FLAG_TO_LABEL
 from aegis_ai.features.cve.data_models import SuggestImpactModel
 from aegis_ai.osidb_bot.bot import FlawUpdater
 
@@ -73,6 +73,13 @@ class TestSuggestImpactModelFlags:
         schema = SuggestImpactModel.model_json_schema()
         assert "flags" not in schema.get("properties", {})
         assert "_flags" not in schema.get("properties", {})
+
+    def test_flags_not_in_model_dump(self):
+        model = SuggestImpactModel(**_base_model_kwargs())
+        model._flags = ["kpanic"]
+        dumped = model.model_dump()
+        assert "flags" not in dumped
+        assert "_flags" not in dumped
 
     def test_flags_settable_after_construction(self):
         model = SuggestImpactModel(**_base_model_kwargs())
@@ -148,6 +155,129 @@ async def _canned_exec_feature_with_flags(feature, flaw_data):
             _flags=["kpanic"],
         )
     raise ValueError(f"Unknown feature: {name}")
+
+
+class TestSuggestImpactExecFlagsPopulation:
+    """Verify that SuggestImpact.exec() populates _flags from classifier active_features."""
+
+    @patch("aegis_ai.features.cve.SuggestImpact.post_process", return_value="")
+    @patch("aegis_ai.features.cve.is_kernel_component", return_value=True)
+    @patch("aegis_ai.features.cve.get_settings")
+    async def test_known_features_mapped_and_deduped(
+        self, mock_settings, _mock_kernel, _mock_pp
+    ):
+        mock_settings.return_value = MagicMock(use_kernel_classifier=True)
+
+        model = SuggestImpactModel(**_base_model_kwargs())
+        mock_result = SimpleNamespace(output=model)
+
+        feature = SuggestImpact(MagicMock())
+        classifier = {
+            "active_features": [
+                "kernel_panic",
+                "kernel_panic_plus_uaf",
+            ],
+        }
+
+        with (
+            patch.object(
+                feature, "guarded_run", new_callable=AsyncMock, return_value=mock_result
+            ),
+            patch(
+                "aegis_ai.toolsets.tools.kernel_classifier.kernel_impact_classify",
+                new_callable=AsyncMock,
+                return_value=classifier,
+            ),
+        ):
+            result = await feature.exec(
+                CVE_ID,
+                static_context={
+                    "cvss_scores": [],
+                    "components": ["kernel"],
+                    "comment_zero": "test",
+                },
+            )
+
+        assert result.output._flags == ["kpanic"]
+
+    @patch("aegis_ai.features.cve.SuggestImpact.post_process", return_value="")
+    @patch("aegis_ai.features.cve.is_kernel_component", return_value=True)
+    @patch("aegis_ai.features.cve.get_settings")
+    async def test_unknown_features_ignored(
+        self, mock_settings, _mock_kernel, _mock_pp
+    ):
+        mock_settings.return_value = MagicMock(use_kernel_classifier=True)
+
+        model = SuggestImpactModel(**_base_model_kwargs())
+        mock_result = SimpleNamespace(output=model)
+
+        feature = SuggestImpact(MagicMock())
+        classifier = {
+            "active_features": ["overflow", "use_after_free"],
+        }
+
+        with (
+            patch.object(
+                feature, "guarded_run", new_callable=AsyncMock, return_value=mock_result
+            ),
+            patch(
+                "aegis_ai.toolsets.tools.kernel_classifier.kernel_impact_classify",
+                new_callable=AsyncMock,
+                return_value=classifier,
+            ),
+        ):
+            result = await feature.exec(
+                CVE_ID,
+                static_context={
+                    "cvss_scores": [],
+                    "components": ["kernel"],
+                    "comment_zero": "test",
+                },
+            )
+
+        assert result.output._flags == []
+
+    @patch("aegis_ai.features.cve.SuggestImpact.post_process", return_value="")
+    @patch("aegis_ai.features.cve.is_kernel_component", return_value=True)
+    @patch("aegis_ai.features.cve.get_settings")
+    async def test_mixed_known_and_unknown_features(
+        self, mock_settings, _mock_kernel, _mock_pp
+    ):
+        mock_settings.return_value = MagicMock(use_kernel_classifier=True)
+
+        model = SuggestImpactModel(**_base_model_kwargs())
+        mock_result = SimpleNamespace(output=model)
+
+        feature = SuggestImpact(MagicMock())
+        classifier = {
+            "active_features": [
+                "kernel_panic",
+                "overflow",
+                "kernel_panic_plus_uaf",
+                "use_after_free",
+            ],
+        }
+
+        with (
+            patch.object(
+                feature, "guarded_run", new_callable=AsyncMock, return_value=mock_result
+            ),
+            patch(
+                "aegis_ai.toolsets.tools.kernel_classifier.kernel_impact_classify",
+                new_callable=AsyncMock,
+                return_value=classifier,
+            ),
+        ):
+            result = await feature.exec(
+                CVE_ID,
+                static_context={
+                    "cvss_scores": [],
+                    "components": ["kernel"],
+                    "comment_zero": "test",
+                },
+            )
+
+        assert result.output._flags == ["kpanic"]
 
 
 class TestSuggestImpactAegisMetaKernelFlags:
