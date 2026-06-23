@@ -28,6 +28,7 @@ import sys
 from pathlib import Path
 
 from aegis_ai.features.cve.impact_mappings import SEVERITY_ORDER, score_to_band
+from aegis_ai.features.cve.kernel import MEMORY_CORRUPTION_FLAGS, NETWORK_EXPOSURE_FLAGS
 
 ESCALATION_FEATURES = {
     "uaf",
@@ -71,6 +72,7 @@ def audit(results_path: Path) -> dict:
         "deescalation_overrides": [],
         "impact_mismatches": [],
         "cvss_anchoring_flags": [],
+        "kpanic_overestimation_analysis": [],
     }
 
     n_match = n_over = n_under = 0
@@ -215,6 +217,44 @@ def audit(results_path: Path) -> dict:
                 }
             )
 
+        # --- Kernel-panic overestimation mechanism analysis ---
+        if d == "overestimation":
+            has_kpanic = "kernel_panic" in clf_features
+            has_kpanic_uaf = "kernel_panic_plus_uaf" in clf_features
+            has_network = bool(clf_features & NETWORK_EXPOSURE_FLAGS)
+            has_corruption = bool(clf_features & MEMORY_CORRUPTION_FLAGS)
+
+            if has_kpanic and has_network and has_corruption:
+                mechanism = "g3_network_corruption_floor"
+            elif has_kpanic_uaf:
+                mechanism = "r11_kpanic_plus_uaf"
+            elif has_kpanic and clf_impact == "IMPORTANT":
+                mechanism = "classifier_start_important"
+            elif has_kpanic:
+                mechanism = "kpanic_other"
+            elif llm_band and rank(llm_band) < rank(expected):
+                mechanism = "g1_llm_band_floor"
+            else:
+                mechanism = "other"
+
+            report["kpanic_overestimation_analysis"].append(
+                {
+                    "cve_id": cve_id,
+                    "expected": expected,
+                    "predicted": predicted,
+                    "mechanism": mechanism,
+                    "has_kpanic": has_kpanic,
+                    "has_kpanic_uaf": has_kpanic_uaf,
+                    "classifier_label": clf_impact,
+                    "classifier_confidence": round(clf_confidence, 3)
+                    if clf_impact
+                    else None,
+                    "llm_cvss": cvss_score,
+                    "llm_cvss_band": llm_band,
+                    "active_features": sorted(clf_features),
+                }
+            )
+
     report["summary"] = {
         "exact_matches": n_match,
         "overestimations": n_over,
@@ -225,6 +265,7 @@ def audit(results_path: Path) -> dict:
         "low_confidence_overrides": len(report["low_confidence_overrides"]),
         "deescalation_overrides": n_deescalation,
         "cvss_anchoring_flags": len(report["cvss_anchoring_flags"]),
+        "kpanic_overestimations": len(report["kpanic_overestimation_analysis"]),
     }
 
     return report
@@ -330,6 +371,37 @@ def print_report(report: dict) -> None:
         for a in anchoring:
             print(f"  {a['cve_id']}: {a['shared_vector']}")
             print(f"    {a['note']}")
+
+    # --- Kernel-panic overestimation analysis ---
+    kpanic = report.get("kpanic_overestimation_analysis", [])
+    if kpanic:
+        from collections import Counter
+
+        mech_counts = Counter(k["mechanism"] for k in kpanic)
+        kpanic_count = sum(1 for k in kpanic if k["has_kpanic"])
+        print(f"\n{'─' * 72}")
+        print(f"  KERNEL-PANIC OVERESTIMATION ANALYSIS ({len(kpanic)} cases)")
+        print(
+            f"  kpanic-driven: {kpanic_count}  |  non-kpanic: {len(kpanic) - kpanic_count}"
+        )
+        print(f"{'─' * 72}")
+        print("  By mechanism:")
+        for mech, count in mech_counts.most_common():
+            print(f"    {mech:35s} {count}")
+        print()
+        for k in kpanic:
+            kp_tag = "KPANIC" if k["has_kpanic"] else "      "
+            print(
+                f"  [{kp_tag}] {k['cve_id']:20s}  "
+                f"{k['expected']:10s} → {k['predicted']:10s}  "
+                f"mechanism={k['mechanism']}"
+            )
+            if k["classifier_label"]:
+                print(
+                    f"           clf={k['classifier_label']} "
+                    f"(conf={k['classifier_confidence']:.3f})  "
+                    f"llm_cvss={k['llm_cvss']:.1f} ({k['llm_cvss_band']})"
+                )
 
     print(f"\n{'=' * 72}")
 
