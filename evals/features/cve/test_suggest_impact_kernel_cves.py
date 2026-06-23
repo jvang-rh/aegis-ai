@@ -9,7 +9,10 @@ CVE list in ``kernel_eval_cves.txt``.  The ground-truth columns are
 
 Includes an UnderestimationEvaluator that flags predictions where the model
 assigns a lower severity than the ground truth — these are critical failures
-per the project's asymmetric error policy.
+per the project's asymmetric error policy.  A KpanicOverestimationEvaluator
+flags kernel_panic-driven predictions where the model assigns a higher
+severity than expected — these are scored (not assertion) failures, visible
+in the report for tuning kernel_panic severity logic.
 
 After each run, a structured JSON export of per-case results (predictions,
 explanations, classifier diagnostics, evaluator outcomes) is written to
@@ -180,12 +183,15 @@ KNOWN_FAILURES: dict[str, dict] = {
         ),
     },
     "CVE-2025-68305": {
-        "known_to_fail_evaluators": ["CVSSKernelScopeAndPrivileges"],
+        "known_to_fail_evaluators": [
+            "CVSSKernelScopeAndPrivileges",
+            "KpanicOverestimationEvaluator",
+        ],
         "reason": (
-            "The explanation only describes a denial of service impact, but the CVSS "
-            "vector sets C:H and I:H. The rubric states 'do not set C:H/I:H for purely "
-            "internal kernel state issues without a plausible user-data impact path.' "
-            "The explanation does not provide such a path for C or I."
+            "Overestimation: predicted IMPORTANT, expected MODERATE. "
+            "kernel_panic + remote + uaf + danger features; classifier starts at "
+            "IMPORTANT (conf=0.63), LLM CVSS 7.0 (MODERATE band) but no rule "
+            "de-escalates. Also: explanation only describes DoS but vector sets C:H/I:H."
         ),
     },
     "CVE-2025-39905": {
@@ -208,22 +214,27 @@ KNOWN_FAILURES: dict[str, dict] = {
         ),
     },
     "CVE-2023-53669": {
-        "known_to_fail_evaluators": ["CVSSKernelScopeAndPrivileges"],
+        "known_to_fail_evaluators": [
+            "CVSSKernelScopeAndPrivileges",
+            "KpanicOverestimationEvaluator",
+        ],
         "reason": (
-            "Same pattern as CVE-2025-68742: LLM non-deterministically emits I:N in the "
-            "vector while the explanation describes 'low integrity impact (I:L)'. The cached "
-            "run had I:L (matching OSIDB) and passed; subsequent runs flip to I:N."
+            "Overestimation: predicted IMPORTANT, expected MODERATE. "
+            "kernel_panic + remote + skb features; classifier MODERATE (conf=0.02) "
+            "but escalated — kpanic overestimation signal. Also: LLM non-deterministically "
+            "emits I:N in vector while explanation describes I:L."
         ),
     },
     "CVE-2025-37803": {
-        "known_to_fail_evaluators": ["CVSSKernelScopeAndPrivileges"],
+        "known_to_fail_evaluators": [
+            "CVSSKernelScopeAndPrivileges",
+            "KpanicOverestimationEvaluator",
+        ],
         "reason": (
-            "The CVSS vector uses PR:L but the explanation states the vulnerability "
-            "requires 'access to the udmabuf device'. Access to kernel device files "
-            "like /dev/udmabuf typically requires elevated privileges (e.g., root or "
-            "membership in a privileged group). The explanation does not describe any "
-            "plausible unprivileged alternative, making PR:L inconsistent with the "
-            "described trigger path."
+            "Overestimation: predicted IMPORTANT, expected MODERATE. "
+            "kernel_panic + memory features only; classifier starts IMPORTANT "
+            "(conf=0.03) despite low confidence — kpanic overestimation signal. "
+            "Also: PR:L inconsistent with requiring /dev/udmabuf access."
         ),
     },
     "CVE-2025-38089": {
@@ -238,6 +249,40 @@ KNOWN_FAILURES: dict[str, dict] = {
         "reason": (
             "LLM underestimates vsock connect() race fix "
             "(predicted MODERATE vs expected IMPORTANT)."
+        ),
+    },
+    # -- Kernel-panic overestimation waivers (AEGIS-441) --
+    "CVE-2025-38718": {
+        "known_to_fail_evaluators": ["KpanicOverestimationEvaluator"],
+        "reason": (
+            "Overestimation: predicted IMPORTANT, expected MODERATE. "
+            "kernel_panic + networking + packet features; classifier starts "
+            "IMPORTANT (conf=0.11) despite low confidence — kpanic overestimation."
+        ),
+    },
+    "CVE-2026-22998": {
+        "known_to_fail_evaluators": ["KpanicOverestimationEvaluator"],
+        "reason": (
+            "Overestimation: predicted IMPORTANT, expected MODERATE. "
+            "kernel_panic + networking + nvme + outofbounds features; classifier "
+            "MODERATE (conf=0.80) but escalated — kpanic overestimation signal."
+        ),
+    },
+    "CVE-2026-23011": {
+        "known_to_fail_evaluators": ["KpanicOverestimationEvaluator"],
+        "reason": (
+            "Overestimation: predicted IMPORTANT, expected MODERATE. "
+            "kernel_panic + kernel_panic_plus_uaf + networking + remote features; "
+            "classifier IMPORTANT (conf=0.34) — kpanic_plus_uaf + G3 guardrail "
+            "overescalation."
+        ),
+    },
+    "CVE-2023-54222": {
+        "known_to_fail_evaluators": ["KpanicOverestimationEvaluator"],
+        "reason": (
+            "Overestimation: predicted IMPORTANT, expected LOW. "
+            "kernel_panic + outofbounds features; classifier IMPORTANT (conf=0.91). "
+            "Two-band kpanic overestimation (LOW->IMPORTANT)."
         ),
     },
 }
@@ -291,6 +336,40 @@ class UnderestimationEvaluator(Evaluator[str, SuggestImpactModel]):
         return EvaluationReason(value=True)
 
 
+class KpanicOverestimationEvaluator(Evaluator[str, SuggestImpactModel]):
+    """Score 0.0 when kernel_panic drives a severity overestimation.
+
+    Only fires when ``kernel_panic`` is present in the classifier's
+    active features — non-kpanic overestimations are out of scope for
+    AEGIS-441.  This is a scoring evaluator so overestimation is visible
+    in the report but only fails when below MIN_SCORE_THRESHOLD.
+    """
+
+    def evaluate(
+        self, ctx: EvaluatorContext[str, SuggestImpactModel]
+    ) -> EvaluationReason:
+        diag = getattr(ctx.output, "_classifier_diagnostics", None)
+        if not diag or "kernel_panic" not in diag.get("active_features", []):
+            return EvaluationReason(value=1.0)
+
+        assert ctx.expected_output is not None
+        actual = (ctx.output.impact or "").strip().upper()
+        expected = (ctx.expected_output.impact or "").strip().upper()
+
+        if not actual or not expected:
+            return EvaluationReason(value=1.0)
+
+        actual_rank = SEVERITY_RANK.get(actual, 4)
+        expected_rank = SEVERITY_RANK.get(expected, 4)
+
+        if actual_rank < expected_rank:
+            return EvaluationReason(
+                value=0.0,
+                reason=f"kpanic overestimation: predicted {actual}, expected {expected}",
+            )
+        return EvaluationReason(value=1.0)
+
+
 VALID_IMPACTS = {"CRITICAL", "IMPORTANT", "MODERATE", "LOW", "NONE", ""}
 
 
@@ -337,6 +416,7 @@ cases = _load_cases()
 evals = common_feature_evals + [
     CVSSValidator(),
     UnderestimationEvaluator(),
+    KpanicOverestimationEvaluator(),
 ]
 
 
