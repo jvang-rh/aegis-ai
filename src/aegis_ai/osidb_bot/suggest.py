@@ -8,6 +8,7 @@ from pydantic_ai import Agent
 from datetime import datetime
 from typing import Any, Optional
 
+_KERNEL_FLAGS_KEY = "kernel_flags"
 
 # define the quality of suggestions that we accept
 METRICS_THR = {
@@ -214,8 +215,8 @@ async def suggest_impact(agent: Agent, flaw_data: FlawData, ts: datetime) -> set
     # persist kernel classifier flags for provenance and label creation
     if output._flags:
         aegis_meta = flaw_data.setdefault("aegis_meta", {})
-        aegis_meta["kernel_flags"] = output._flags
-        changed.add("kernel_flags")
+        aegis_meta[_KERNEL_FLAGS_KEY] = output._flags
+        changed.add(_KERNEL_FLAGS_KEY)
 
     return changed
 

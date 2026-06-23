@@ -1,6 +1,6 @@
 from aegis_ai import get_settings
 from aegis_ai.osidb_bot.state import BotState, StateFileHandler
-from aegis_ai.osidb_bot.suggest import DEFAULT_SUGGESTION_LIST
+from aegis_ai.osidb_bot.suggest import DEFAULT_SUGGESTION_LIST, _KERNEL_FLAGS_KEY
 from aegis_ai.osidb_bot.util import FlawData, log_memory, logger
 from aegis_ai.data_models import CVEID
 
@@ -252,8 +252,12 @@ class FlawUpdater:
                     form_data=rh_cvss,
                 )
 
-            if "kernel_flags" in self.updated_fields:
-                labels = self.flaw_data.get("aegis_meta", {}).get("kernel_flags", [])
+            if _KERNEL_FLAGS_KEY in self.updated_fields:
+                labels = list(
+                    dict.fromkeys(
+                        self.flaw_data.get("aegis_meta", {}).get(_KERNEL_FLAGS_KEY, [])
+                    )
+                )
                 for label_name in labels:
                     try:
                         cast(Any, self.osidb.flaws).labels.create(
@@ -267,7 +271,7 @@ class FlawUpdater:
                     except Exception as label_err:
                         self._warn(
                             f"failed to create label '{label_name}' "
-                            f"({label_err.__class__.__name__})"
+                            f"({label_err.__class__.__name__}: {label_err})"
                         )
 
         except Exception as e:
