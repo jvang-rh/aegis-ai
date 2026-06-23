@@ -515,6 +515,8 @@ class SuggestImpact(Feature):
         result.output._classifier_diagnostics = classifier_result
         result.output._reconciliation_trace = trace
 
+        # Map classifier feature flags to OSIDB label names so the bot
+        # can create FlawLabel records (e.g. "kpanic") after saving the flaw.
         if classifier_result and isinstance(classifier_result, dict):
             active = classifier_result.get("active_features", [])
             result.output._flags = sorted(

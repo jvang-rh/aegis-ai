@@ -295,7 +295,11 @@ class TestSuggestImpactAegisMetaKernelFlags:
         changed = await suggest_impact(agent, flaw_data, ts)
 
         assert "kernel_flags" in changed
-        assert flaw_data["aegis_meta"]["kernel_flags"] == ["kpanic"]
+        entries = flaw_data["aegis_meta"]["kernel_flags"]
+        assert len(entries) == 1
+        assert entries[0]["type"] == "AI-Bot"
+        assert entries[0]["value"] == ["kpanic"]
+        assert entries[0]["timestamp"] == ts.isoformat()
 
     @patch("aegis_ai.osidb_bot.suggest.exec_feature", new_callable=AsyncMock)
     async def test_no_kernel_flags_when_empty(self, mock_exec):
@@ -364,3 +368,5 @@ class TestFlawUpdaterLabelCreation:
 
         # The flaw update itself should still have succeeded
         session.flaws.update.assert_called_once()
+        # kernel_flags should be removed from updated_fields on failure
+        assert "kernel_flags" not in updater.updated_fields

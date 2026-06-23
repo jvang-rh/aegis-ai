@@ -221,6 +221,34 @@ class FlawUpdater:
             # nothing has changed
             raise RuntimeError("left unchanged")
 
+    def _create_labels(self, flaw_uuid: str) -> None:
+        assert self.flaw_data
+        entries = self.flaw_data.get("aegis_meta", {}).get(_KERNEL_FLAGS_KEY, [])
+        labels: list[str] = []
+        for entry in entries:
+            if isinstance(entry, dict):
+                val = entry.get("value", [])
+                if isinstance(val, list):
+                    labels.extend(val)
+        labels = list(dict.fromkeys(labels))
+
+        for label_name in labels:
+            try:
+                cast(Any, self.osidb.flaws).labels.create(
+                    flaw_id=flaw_uuid,
+                    form_data={
+                        "label": label_name,
+                        "type": "alias",
+                        "state": "NEW",
+                    },
+                )
+            except Exception as e:
+                self._warn(
+                    f"failed to create label '{label_name}' ({e.__class__.__name__})"
+                )
+                logger.debug("%s: %s", self.cve, e)
+                self.updated_fields.discard(_KERNEL_FLAGS_KEY)
+
     async def do(self) -> None:
         assert self.flaw_data
 
@@ -253,26 +281,7 @@ class FlawUpdater:
                 )
 
             if _KERNEL_FLAGS_KEY in self.updated_fields:
-                labels = list(
-                    dict.fromkeys(
-                        self.flaw_data.get("aegis_meta", {}).get(_KERNEL_FLAGS_KEY, [])
-                    )
-                )
-                for label_name in labels:
-                    try:
-                        cast(Any, self.osidb.flaws).labels.create(
-                            flaw_id=flaw_uuid,
-                            form_data={
-                                "label": label_name,
-                                "type": "alias",
-                                "state": "NEW",
-                            },
-                        )
-                    except Exception as label_err:
-                        self._warn(
-                            f"failed to create label '{label_name}' "
-                            f"({label_err.__class__.__name__}: {label_err})"
-                        )
+                self._create_labels(flaw_uuid)
 
         except Exception as e:
             msg_suffix = f"({e.__class__.__name__})"

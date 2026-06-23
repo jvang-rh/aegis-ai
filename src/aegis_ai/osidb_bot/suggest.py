@@ -215,7 +215,15 @@ async def suggest_impact(agent: Agent, flaw_data: FlawData, ts: datetime) -> set
     # persist kernel classifier flags for provenance and label creation
     if output._flags:
         aegis_meta = flaw_data.setdefault("aegis_meta", {})
-        aegis_meta[_KERNEL_FLAGS_KEY] = output._flags
+        dst_field = aegis_meta.setdefault(_KERNEL_FLAGS_KEY, [])
+        dst_field.append(
+            {
+                "type": "AI-Bot",
+                "value": output._flags,
+                "explanation": output.explanation,
+                "timestamp": ts.isoformat(),
+            }
+        )
         changed.add(_KERNEL_FLAGS_KEY)
 
     return changed
