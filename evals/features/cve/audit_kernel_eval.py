@@ -58,6 +58,50 @@ def direction(predicted: str, expected: str) -> str:
     return "match"
 
 
+def _classify_overestimation(
+    clf_features: set[str],
+    clf_impact: str | None,
+    clf_confidence: float,
+    llm_band: str,
+    expected: str,
+    predicted: str,
+    cve_id: str,
+    cvss_score: float,
+) -> dict:
+    """Classify the mechanism behind a kernel-panic overestimation."""
+    has_kpanic = "kernel_panic" in clf_features
+    has_kpanic_uaf = "kernel_panic_plus_uaf" in clf_features
+    has_network = bool(clf_features & NETWORK_EXPOSURE_FLAGS)
+    has_corruption = bool(clf_features & MEMORY_CORRUPTION_FLAGS)
+
+    if has_kpanic and has_network and has_corruption:
+        mechanism = "g3_network_corruption_floor"
+    elif has_kpanic_uaf:
+        mechanism = "r11_kpanic_plus_uaf"
+    elif has_kpanic and clf_impact == "IMPORTANT":
+        mechanism = "classifier_start_important"
+    elif has_kpanic:
+        mechanism = "kpanic_other"
+    elif llm_band and rank(llm_band) < rank(expected):
+        mechanism = "g1_llm_band_floor"
+    else:
+        mechanism = "other"
+
+    return {
+        "cve_id": cve_id,
+        "expected": expected,
+        "predicted": predicted,
+        "mechanism": mechanism,
+        "has_kpanic": has_kpanic,
+        "has_kpanic_uaf": has_kpanic_uaf,
+        "classifier_label": clf_impact,
+        "classifier_confidence": round(clf_confidence, 3) if clf_impact else None,
+        "llm_cvss": cvss_score,
+        "llm_cvss_band": llm_band,
+        "active_features": sorted(clf_features),
+    }
+
+
 def audit(results_path: Path) -> dict:
     with open(results_path, encoding="utf-8") as f:
         data = json.load(f)
@@ -217,42 +261,18 @@ def audit(results_path: Path) -> dict:
                 }
             )
 
-        # --- Kernel-panic overestimation mechanism analysis ---
         if d == "overestimation":
-            has_kpanic = "kernel_panic" in clf_features
-            has_kpanic_uaf = "kernel_panic_plus_uaf" in clf_features
-            has_network = bool(clf_features & NETWORK_EXPOSURE_FLAGS)
-            has_corruption = bool(clf_features & MEMORY_CORRUPTION_FLAGS)
-
-            if has_kpanic and has_network and has_corruption:
-                mechanism = "g3_network_corruption_floor"
-            elif has_kpanic_uaf:
-                mechanism = "r11_kpanic_plus_uaf"
-            elif has_kpanic and clf_impact == "IMPORTANT":
-                mechanism = "classifier_start_important"
-            elif has_kpanic:
-                mechanism = "kpanic_other"
-            elif llm_band and rank(llm_band) < rank(expected):
-                mechanism = "g1_llm_band_floor"
-            else:
-                mechanism = "other"
-
             report["kpanic_overestimation_analysis"].append(
-                {
-                    "cve_id": cve_id,
-                    "expected": expected,
-                    "predicted": predicted,
-                    "mechanism": mechanism,
-                    "has_kpanic": has_kpanic,
-                    "has_kpanic_uaf": has_kpanic_uaf,
-                    "classifier_label": clf_impact,
-                    "classifier_confidence": round(clf_confidence, 3)
-                    if clf_impact
-                    else None,
-                    "llm_cvss": cvss_score,
-                    "llm_cvss_band": llm_band,
-                    "active_features": sorted(clf_features),
-                }
+                _classify_overestimation(
+                    clf_features,
+                    clf_impact,
+                    clf_confidence,
+                    llm_band,
+                    expected,
+                    predicted,
+                    cve_id,
+                    cvss_score,
+                )
             )
 
     report["summary"] = {
@@ -269,6 +289,40 @@ def audit(results_path: Path) -> dict:
     }
 
     return report
+
+
+def _print_kpanic_analysis(kpanic: list[dict]) -> None:
+    """Print the kernel-panic overestimation analysis section."""
+    if not kpanic:
+        return
+
+    from collections import Counter
+
+    mech_counts = Counter(k["mechanism"] for k in kpanic)
+    kpanic_count = sum(1 for k in kpanic if k["has_kpanic"])
+    print(f"\n{'─' * 72}")
+    print(f"  KERNEL-PANIC OVERESTIMATION ANALYSIS ({len(kpanic)} cases)")
+    print(
+        f"  kpanic-driven: {kpanic_count}  |  non-kpanic: {len(kpanic) - kpanic_count}"
+    )
+    print(f"{'─' * 72}")
+    print("  By mechanism:")
+    for mech, count in mech_counts.most_common():
+        print(f"    {mech:35s} {count}")
+    print()
+    for k in kpanic:
+        kp_tag = "KPANIC" if k["has_kpanic"] else "      "
+        print(
+            f"  [{kp_tag}] {k['cve_id']:20s}  "
+            f"{k['expected']:10s} → {k['predicted']:10s}  "
+            f"mechanism={k['mechanism']}"
+        )
+        if k["classifier_label"]:
+            print(
+                f"           clf={k['classifier_label']} "
+                f"(conf={k['classifier_confidence']:.3f})  "
+                f"llm_cvss={k['llm_cvss']:.1f} ({k['llm_cvss_band']})"
+            )
 
 
 def print_report(report: dict) -> None:
@@ -372,36 +426,7 @@ def print_report(report: dict) -> None:
             print(f"  {a['cve_id']}: {a['shared_vector']}")
             print(f"    {a['note']}")
 
-    # --- Kernel-panic overestimation analysis ---
-    kpanic = report.get("kpanic_overestimation_analysis", [])
-    if kpanic:
-        from collections import Counter
-
-        mech_counts = Counter(k["mechanism"] for k in kpanic)
-        kpanic_count = sum(1 for k in kpanic if k["has_kpanic"])
-        print(f"\n{'─' * 72}")
-        print(f"  KERNEL-PANIC OVERESTIMATION ANALYSIS ({len(kpanic)} cases)")
-        print(
-            f"  kpanic-driven: {kpanic_count}  |  non-kpanic: {len(kpanic) - kpanic_count}"
-        )
-        print(f"{'─' * 72}")
-        print("  By mechanism:")
-        for mech, count in mech_counts.most_common():
-            print(f"    {mech:35s} {count}")
-        print()
-        for k in kpanic:
-            kp_tag = "KPANIC" if k["has_kpanic"] else "      "
-            print(
-                f"  [{kp_tag}] {k['cve_id']:20s}  "
-                f"{k['expected']:10s} → {k['predicted']:10s}  "
-                f"mechanism={k['mechanism']}"
-            )
-            if k["classifier_label"]:
-                print(
-                    f"           clf={k['classifier_label']} "
-                    f"(conf={k['classifier_confidence']:.3f})  "
-                    f"llm_cvss={k['llm_cvss']:.1f} ({k['llm_cvss_band']})"
-                )
+    _print_kpanic_analysis(report.get("kpanic_overestimation_analysis", []))
 
     print(f"\n{'=' * 72}")
 
