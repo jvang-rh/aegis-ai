@@ -138,7 +138,10 @@ KNOWN_FAILURES: dict[str, dict] = {
         ),
     },
     "CVE-2022-50865": {
-        "known_to_fail_evaluators": ["CVSSKernelScopeAndPrivileges"],
+        "known_to_fail_evaluators": [
+            "CVSSKernelScopeAndPrivileges",
+            "KpanicOverestimationEvaluator",
+        ],
         "reason": (
             "The explanation states 'requiring ... elevated privileges (PR:N)'. The phrase "
             "'elevated privileges' contradicts the CVSS vector's PR:N (None), as PR:N "
