@@ -241,6 +241,22 @@ class FlawUpdater:
 
         return all_ok
 
+    def _create_manual_triage_label(self, flaw_uuid: str) -> None:
+        try:
+            cast(Any, self.osidb.flaws).labels.create(
+                flaw_id=flaw_uuid,
+                form_data={
+                    "label": "manual-triage",
+                    "type": "alias",
+                    "state": "NEW",
+                },
+            )
+        except Exception as e:
+            self._warn(
+                f"failed to create label 'manual-triage' ({e.__class__.__name__})"
+            )
+            logger.debug("%s: %s", self.cve, e)
+
     async def do(self) -> None:
         assert self.flaw_data
 
@@ -254,7 +270,7 @@ class FlawUpdater:
                 raise
 
         # apply suggestions
-        await self.apply_suggestions()
+        all_ok = await self.apply_suggestions()
 
         if self.read_only:
             msg = f"read-only mode, skipping OSIDB update of {self.updated_fields}"
@@ -265,10 +281,14 @@ class FlawUpdater:
         aegis_meta = self.flaw_data.setdefault("aegis_meta", {})
         aegis_meta["processed"] = True
 
+        flaw_uuid = self.flaw_data["uuid"]
+
+        if not all_ok:
+            self._create_manual_triage_label(flaw_uuid)
+
         # write flaw data
         flaw_saved: bool = False
         try:
-            flaw_uuid = self.flaw_data["uuid"]
             self.osidb.flaws.update(
                 id=flaw_uuid,
                 form_data=self.flaw_data,
@@ -304,6 +324,9 @@ class FlawUpdater:
 
             # log full exception in debug mode only
             logger.debug(f"{self.cve}: {str(e)}")
+
+            if all_ok:
+                self._create_manual_triage_label(flaw_uuid)
 
         if self.updated_fields:
             self._info(f"updated {self.updated_fields}")
