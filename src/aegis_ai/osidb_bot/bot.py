@@ -236,7 +236,8 @@ class FlawUpdater:
 
         if not self.updated_fields:
             # nothing has changed
-            raise RuntimeError("left unchanged")
+            all_ok = False
+            self._warn("left unchanged")
 
         return all_ok
 
